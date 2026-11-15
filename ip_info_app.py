@@ -1,42 +1,3 @@
-#!/usr/bin/env python3
-"""
-IP Address Information App
-==========================
-
-DEVASC Project Activity 3 - Option 2: New Code - IPv4/IPv6 Address Application
-
-A prototype for network technicians that shows the computer's current public
-IPv4 and IPv6 addresses, plus geolocation, ISP, ASN and country code, using
-free public REST APIs (no API key needed).
-
-REST APIs used
---------------
-  ipify   https://api.ipify.org?format=json    -> public IPv4  {"ip": "..."}
-          https://api6.ipify.org?format=json   -> public IPv6  (fails if the
-                                                  network has no IPv6)
-  ipapi   https://ipapi.co/<ip>/json/          -> location, ISP, ASN, country
-  ip-api  http://ip-api.com/json/<ip>          -> backup if ipapi.co is busy
-                                                  or rate-limited
-
-Features
---------
-  1. My public IP: IPv4 and IPv6 side by side with location, ISP and ASN
-  2. Look up any IP address or domain name (domains are resolved to A/AAAA)
-  3. IP / subnet analyzer that works offline (Python "ipaddress" module):
-     type (public/private/...), IPv4 class, binary, hex, expanded IPv6,
-     reverse-DNS name, and for CIDR input: network, broadcast, mask,
-     wildcard, usable hosts, first/last host
-  4. Local network info: hostname and local (private) IPv4/IPv6 addresses
-  5. Map link (OpenStreetMap) for every geolocated address
-  6. Automatic backup API when the main one fails or is rate-limited
-  7. Coloured, table-formatted output (can be switched off)
-  8. Session history and export of the last result to a JSON file
-  9. Friendly messages for no internet, timeouts, no IPv6, bad input
-
-Run:
-    python3 ip_info_app.py
-"""
-
 import ipaddress
 import json
 import os
@@ -46,23 +7,17 @@ from datetime import datetime
 
 import requests
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 IPV4_URL = "https://api.ipify.org?format=json"
 IPV6_URL = "https://api6.ipify.org?format=json"
 IPAPI_URL = "https://ipapi.co/{}/json/"
 IPAPI_BACKUP_URL = ("http://ip-api.com/json/{}?fields=status,message,country,"
                     "countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query")
-TIMEOUT = 6                     # seconds before a request is abandoned
+TIMEOUT = 6
 QUIT_WORDS = ("q", "quit", "b", "back")
 
 SETTINGS = {"color": True}
 
 
-# ---------------------------------------------------------------------------
-# Colour / layout helpers (plain ANSI codes, no extra package needed)
-# ---------------------------------------------------------------------------
 class C:
     RESET = "\033[0m"
     BOLD = "\033[1m"
@@ -99,14 +54,12 @@ def ok(msg):
 
 
 def print_table(rows, label_width=18):
-    """Print (label, value) pairs as a two-column table."""
     for label, value in rows:
         print("  " + paint("{:<{w}}".format(label, w=label_width), C.BOLD)
               + paint(": ", C.GREY) + str(value))
 
 
 def print_columns(headers, rows, label_width=14, col_width=41):
-    """Print a label column plus several value columns (used for IPv4 vs IPv6)."""
     print("  " + paint("{:<{w}}".format("", w=label_width), C.BOLD)
           + "".join(paint("{:<{w}}".format(h, w=col_width), C.BOLD, C.BLUE)
                     for h in headers))
@@ -116,15 +69,7 @@ def print_columns(headers, rows, label_width=14, col_width=41):
         print("  " + paint("{:<{w}}".format(label, w=label_width), C.BOLD) + cells)
 
 
-# ---------------------------------------------------------------------------
-# REST API layer
-# ---------------------------------------------------------------------------
 def get_json(url):
-    """
-    Send ONE GET request. Returns (status_code, data_dict).
-    Network problems come back as status 0 with an "error" message, so the
-    rest of the program never crashes because of the network.
-    """
     try:
         reply = requests.get(url, timeout=TIMEOUT,
                              headers={"User-Agent": "devasc-ip-info-app/1.0"})
@@ -139,7 +84,6 @@ def get_json(url):
 
 
 def get_public_ip(version):
-    """Return the public IPv4 (version=4) or IPv6 (version=6) address, or None."""
     status, data = get_json(IPV4_URL if version == 4 else IPV6_URL)
     if status == 200 and "ip" in data:
         return data["ip"]
@@ -147,7 +91,6 @@ def get_public_ip(version):
 
 
 def normalise_ipapi(data):
-    """ipapi.co JSON -> our standard dict."""
     return {
         "ip": data.get("ip"),
         "city": data.get("city"),
@@ -165,8 +108,7 @@ def normalise_ipapi(data):
 
 
 def normalise_ipapi_backup(data):
-    """ip-api.com JSON -> our standard dict (same keys as above)."""
-    as_field = data.get("as") or ""          # e.g. "AS9299 Philippine Long Distance..."
+    as_field = data.get("as") or ""
     return {
         "ip": data.get("query"),
         "city": data.get("city"),
@@ -184,11 +126,6 @@ def normalise_ipapi_backup(data):
 
 
 def get_ip_details(ip):
-    """
-    Get geolocation / ISP / ASN for an IP.
-    Tries ipapi.co first and falls back to ip-api.com.
-    Returns (details_dict or None, error_message or None).
-    """
     status, data = get_json(IPAPI_URL.format(ip))
     if status == 200 and not data.get("error"):
         return normalise_ipapi(data), None
@@ -201,11 +138,7 @@ def get_ip_details(ip):
     return None, "ipapi.co: {} | ip-api.com: {}".format(first_error, second_error)
 
 
-# ---------------------------------------------------------------------------
-# Offline IP analysis (Python's built-in ipaddress module)
-# ---------------------------------------------------------------------------
 def ip_type(ip):
-    """Describe what kind of address this is."""
     if ip.is_loopback:
         return "Loopback"
     if ip.is_link_local:
@@ -224,7 +157,6 @@ def ip_type(ip):
 
 
 def ipv4_class(ip):
-    """Classful network class (A-E) of an IPv4 address."""
     first = int(str(ip).split(".")[0])
     if first < 128:
         return "A"
@@ -238,14 +170,9 @@ def ipv4_class(ip):
 
 
 def analyze(text):
-    """
-    Analyse an address ("8.8.8.8", "2001:db8::1") or a network
-    ("192.168.1.0/24", "192.168.1.10/26"). Returns a list of (label, value).
-    Raises ValueError for invalid input.
-    """
     text = text.strip()
     if "/" in text:
-        iface = ipaddress.ip_interface(text)       # keeps host part, e.g. .10/26
+        iface = ipaddress.ip_interface(text)
         ip, net = iface.ip, iface.network
     else:
         ip, net = ipaddress.ip_address(text), None
@@ -273,7 +200,7 @@ def analyze(text):
             if net.prefixlen <= 30:
                 usable = net.num_addresses - 2
                 first, last = net.network_address + 1, net.broadcast_address - 1
-            else:                                   # /31 and /32 special cases
+            else:
                 usable = net.num_addresses
                 first, last = net.network_address, net.broadcast_address
             rows.append(("Usable hosts", "{:,}".format(usable)))
@@ -285,7 +212,6 @@ def analyze(text):
 
 
 def map_link(details):
-    """OpenStreetMap link for the location, or '-' if there are no coordinates."""
     lat, lon = details.get("latitude"), details.get("longitude")
     if lat is None or lon is None:
         return "-"
@@ -293,7 +219,6 @@ def map_link(details):
 
 
 def detail_rows(details):
-    """Turn a details dict into table rows."""
     def v(key):
         return details.get(key) or "-"
     place = ", ".join(p for p in (details.get("city"), details.get("region"),
@@ -309,14 +234,7 @@ def detail_rows(details):
             ("Data source", v("source"))]
 
 
-# ---------------------------------------------------------------------------
-# Local network information (no API needed)
-# ---------------------------------------------------------------------------
 def local_ip(version):
-    """
-    Find the local address the computer would use to reach the internet.
-    connect() on a UDP socket sends no packets; it only picks a route.
-    """
     family = socket.AF_INET if version == 4 else socket.AF_INET6
     target = ("8.8.8.8", 80) if version == 4 else ("2001:4860:4860::8888", 80)
     try:
@@ -328,7 +246,6 @@ def local_ip(version):
 
 
 def resolve_domain(name):
-    """Return (ipv4_list, ipv6_list) for a domain name."""
     v4, v6 = [], []
     try:
         for family, _, _, _, addr in socket.getaddrinfo(name, None):
@@ -342,11 +259,7 @@ def resolve_domain(name):
     return v4, v6
 
 
-# ---------------------------------------------------------------------------
-# Menu actions
-# ---------------------------------------------------------------------------
 def my_public_ip(history):
-    """Feature 1: show this computer's public IPv4 and IPv6 side by side."""
     header("My public IP addresses")
     print(paint("  Contacting ipify...", C.GREY))
     v4 = get_public_ip(4)
@@ -365,7 +278,7 @@ def my_public_ip(history):
             details, err = get_ip_details(ip)
             if err:
                 error("Details for {} unavailable: {}".format(ip, err))
-            results[version] = dict(details or {}, ip=ip)   # always show the queried IP
+            results[version] = dict(details or {}, ip=ip)
 
     columns = [results.get(4, {}), results.get(6, {})]
     rows = [("Public IP", [c.get("ip") or "not available" for c in columns])]
@@ -388,7 +301,6 @@ def my_public_ip(history):
 
 
 def lookup(history, query=None):
-    """Feature 2: look up any IP address or domain name."""
     if query is None:
         query = input(paint("IP address or domain (b = back): ", C.YELLOW)).strip()
     if not query or query.lower() in QUIT_WORDS:
@@ -402,7 +314,7 @@ def lookup(history, query=None):
             error('"{}" is not a valid IP address or a domain that can be resolved.'.format(query))
             return None
         ok("{} resolves to: {}".format(query, ", ".join(v4 + v6)))
-        targets = v4[:1] + v6[:1]          # look up the first IPv4 and first IPv6
+        targets = v4[:1] + v6[:1]
 
     record = {"type": "lookup", "query": query,
               "time": datetime.now().isoformat(timespec="seconds"), "results": []}
@@ -429,7 +341,6 @@ def lookup(history, query=None):
 
 
 def analyzer(history):
-    """Feature 3: offline IP / subnet analyzer."""
     text = input(paint("IP or CIDR, e.g. 192.168.1.10/26 or 2001:db8::/64 (b = back): ",
                        C.YELLOW)).strip()
     if not text or text.lower() in QUIT_WORDS:
@@ -449,7 +360,6 @@ def analyzer(history):
 
 
 def local_info(history):
-    """Feature 4: hostname and local addresses."""
     header("Local network information")
     rows = [("Hostname", socket.gethostname()),
             ("Local IPv4", local_ip(4) or "not available"),
@@ -473,7 +383,6 @@ def show_history(history):
 
 
 def export_last(history, folder="."):
-    """Save the latest result as a JSON file and return the file path."""
     if not history:
         error("Nothing to export yet.")
         return None
@@ -485,9 +394,6 @@ def export_last(history, folder="."):
     return path
 
 
-# ---------------------------------------------------------------------------
-# Main program
-# ---------------------------------------------------------------------------
 def main():
     SETTINGS["color"] = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     history = []
