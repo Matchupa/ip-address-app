@@ -1,7 +1,10 @@
 import ipaddress
 import json
 import os
+import platform
+import re
 import socket
+import subprocess
 import sys
 from datetime import datetime
 
@@ -211,6 +214,130 @@ def analyze(text):
     return rows
 
 
+MAX_SUBNET_SPLITS = 256
+
+
+def split_subnet(cidr, new_prefix):
+    """Split an IPv4 or IPv6 CIDR network into smaller subnets of new_prefix."""
+    net = ipaddress.ip_network(cidr.strip(), strict=False)
+    try:
+        prefix = int(str(new_prefix).lstrip("/"))
+    except ValueError as exc:
+        raise ValueError("New prefix must be an integer (e.g. 26).") from exc
+
+    if prefix <= net.prefixlen or prefix > net.max_prefixlen:
+        raise ValueError(
+            "New prefix /{} must be between /{} and /{}.".format(
+                prefix, net.prefixlen + 1, net.max_prefixlen
+            )
+        )
+
+    count = 1 << (prefix - net.prefixlen)
+    if count > MAX_SUBNET_SPLITS:
+        raise ValueError(
+            "Split produces {:,} subnets (limit is {}). Choose a smaller prefix jump.".format(
+                count, MAX_SUBNET_SPLITS
+            )
+        )
+
+    subnets = []
+    for sub in net.subnets(new_prefix=prefix):
+        if sub.version == 4:
+            if sub.prefixlen <= 30:
+                usable = sub.num_addresses - 2
+                first, last = sub.network_address + 1, sub.broadcast_address - 1
+            else:
+                usable = sub.num_addresses
+                first, last = sub.network_address, sub.broadcast_address
+            subnets.append({
+                "network": str(sub),
+                "netmask": str(sub.netmask),
+                "broadcast": str(sub.broadcast_address),
+                "usable_hosts": usable,
+                "host_range": "{} - {}".format(first, last),
+            })
+        else:
+            subnets.append({
+                "network": str(sub),
+                "netmask": "/{}".format(sub.prefixlen),
+                "broadcast": "-",
+                "usable_hosts": sub.num_addresses,
+                "host_range": "{} - {}".format(sub.network_address, sub.broadcast_address),
+            })
+    return subnets
+
+
+def reverse_dns(ip_text):
+    """Resolve an IP address to its reverse DNS (PTR) hostname."""
+    ip = ipaddress.ip_address(ip_text.strip())
+    result = {
+        "ip": str(ip),
+        "ptr_record": ip.reverse_pointer,
+        "hostname": None,
+        "aliases": [],
+        "error": None,
+    }
+    try:
+        hostname, aliases, _ = socket.gethostbyaddr(str(ip))
+        result["hostname"] = hostname
+        result["aliases"] = list(aliases)
+    except (socket.herror, socket.gaierror, OSError):
+        result["error"] = "No PTR record found for {}.".format(ip)
+    return result
+
+
+def ping_host(target, count=2, timeout=2):
+    """Run a cross-platform ICMP ping reachability check against an IP or domain."""
+    target = target.strip()
+    if not target or any(ch.isspace() for ch in target) or target.startswith("-"):
+        return {
+            "target": target,
+            "reachable": False,
+            "avg_ms": None,
+            "error": "Invalid host or IP address.",
+        }
+
+    is_windows = platform.system().lower() == "windows"
+    if is_windows:
+        cmd = ["ping", "-n", str(count), "-w", str(timeout * 1000), target]
+    else:
+        cmd = ["ping", "-c", str(count), "-W", str(timeout), target]
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=count * timeout + 4,
+            check=False,
+        )
+    except FileNotFoundError:
+        return {
+            "target": target,
+            "reachable": False,
+            "avg_ms": None,
+            "error": "Ping command is not available on this system.",
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "target": target,
+            "reachable": False,
+            "avg_ms": None,
+            "error": "Ping timed out.",
+        }
+
+    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    times = [float(m) for m in re.findall(r"time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms", output, re.I)]
+    avg_ms = round(sum(times) / len(times), 2) if times else None
+    reachable = proc.returncode == 0
+    return {
+        "target": target,
+        "reachable": reachable,
+        "avg_ms": avg_ms,
+        "error": None if reachable else "Host unreachable or did not reply to ping.",
+    }
+
+
 def map_link(details):
     lat, lon = details.get("latitude"), details.get("longitude")
     if lat is None or lon is None:
@@ -394,6 +521,108 @@ def export_last(history, folder="."):
     return path
 
 
+def subnet_splitter(history, cidr=None, new_prefix=None):
+    """Interactive menu action for splitting a CIDR network into smaller subnets (B-03)."""
+    if cidr is None:
+        cidr = input(paint("Network CIDR, e.g. 192.168.1.0/24 (b = back): ", C.YELLOW)).strip()
+    if not cidr or cidr.lower() in QUIT_WORDS:
+        return None
+    if new_prefix is None:
+        new_prefix = input(paint("New prefix length, e.g. 26 (b = back): ", C.YELLOW)).strip()
+    if not new_prefix or str(new_prefix).lower() in QUIT_WORDS:
+        return None
+
+    try:
+        subnets = split_subnet(cidr, new_prefix)
+    except ValueError as exc:
+        error("Could not split network: {}".format(exc))
+        return None
+
+    header("Subnet splitter: {} -> /{}".format(cidr, str(new_prefix).lstrip("/")))
+    for idx, sub in enumerate(subnets, 1):
+        print_table([
+            ("Subnet #{}".format(idx), sub["network"]),
+            ("Subnet mask", sub["netmask"]),
+            ("Broadcast", sub["broadcast"]),
+            ("Usable hosts", "{:,}".format(sub["usable_hosts"])),
+            ("Host range", sub["host_range"]),
+        ])
+        if idx < len(subnets):
+            line("-")
+    line()
+    record = {
+        "type": "subnet_split",
+        "input": "{} -> /{}".format(cidr, str(new_prefix).lstrip("/")),
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "subnets": subnets,
+    }
+    history.append(record)
+    return record
+
+
+def ping_tool(history, target=None):
+    """Interactive menu action for checking host reachability via ping (B-01)."""
+    if target is None:
+        target = input(paint("IP address or domain to ping (b = back): ", C.YELLOW)).strip()
+    if not target or target.lower() in QUIT_WORDS:
+        return None
+
+    header("Ping / reachability: " + target)
+    print(paint("  Sending ICMP echo requests...", C.GREY))
+    result = ping_host(target)
+    status_text = paint("Reachable", C.GREEN) if result["reachable"] else paint("Unreachable", C.RED)
+    rows = [("Target", result["target"]), ("Status", status_text)]
+    if result["avg_ms"] is not None:
+        rows.append(("Average latency", "{} ms".format(result["avg_ms"])))
+    if result["error"]:
+        rows.append(("Details", result["error"]))
+    print_table(rows)
+    line()
+    record = {
+        "type": "ping",
+        "query": target,
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "result": result,
+    }
+    history.append(record)
+    return record
+
+
+def reverse_dns_lookup(history, ip_text=None):
+    """Interactive menu action for reverse DNS (PTR) lookup (B-02)."""
+    if ip_text is None:
+        ip_text = input(paint("IP address for reverse DNS lookup (b = back): ", C.YELLOW)).strip()
+    if not ip_text or ip_text.lower() in QUIT_WORDS:
+        return None
+
+    try:
+        result = reverse_dns(ip_text)
+    except ValueError as exc:
+        error("Invalid IP address: {}".format(exc))
+        return None
+
+    header("Reverse DNS (PTR): " + result["ip"])
+    rows = [
+        ("IP address", result["ip"]),
+        ("PTR record", result["ptr_record"]),
+        ("Hostname", result["hostname"] or "not found"),
+    ]
+    if result["aliases"]:
+        rows.append(("Aliases", ", ".join(result["aliases"])))
+    if result["error"]:
+        rows.append(("Note", result["error"]))
+    print_table(rows)
+    line()
+    record = {
+        "type": "reverse_dns",
+        "query": result["ip"],
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "result": result,
+    }
+    history.append(record)
+    return record
+
+
 def main():
     SETTINGS["color"] = sys.stdout.isatty() and "NO_COLOR" not in os.environ
     history = []
@@ -404,6 +633,9 @@ def main():
         "4": lambda: local_info(history),
         "5": lambda: show_history(history),
         "6": lambda: export_last(history),
+        "7": lambda: subnet_splitter(history),
+        "8": lambda: ping_tool(history),
+        "9": lambda: reverse_dns_lookup(history),
     }
     while True:
         header("IP Address Information App")
@@ -413,6 +645,9 @@ def main():
         print("  [4] Local network info")
         print("  [5] History")
         print("  [6] Export last result to JSON")
+        print("  [7] Split a network into subnets (offline)")
+        print("  [8] Ping / reachability test")
+        print("  [9] Reverse DNS (PTR) lookup")
         print("  [c] Colours on/off")
         print("  [q] Quit")
         choice = input(paint("Choose: ", C.YELLOW)).strip().lower()
@@ -424,7 +659,7 @@ def main():
             print("Goodbye!")
             break
         else:
-            error("Please choose 1-6, c or q.")
+            error("Please choose 1-9, c or q.")
 
 
 if __name__ == "__main__":

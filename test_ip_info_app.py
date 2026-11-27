@@ -8,6 +8,8 @@ Run:  python3 -m unittest -v
 """
 import json
 import os
+import socket
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -159,6 +161,130 @@ class FlowTests(unittest.TestCase):
             path = app.export_last(history, d)
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f)["result"], {"a": 1})
+
+
+class SubnetSplitTests(unittest.TestCase):
+    def setUp(self):
+        app.SETTINGS["color"] = False
+
+    def test_split_ipv4_24_into_26(self):
+        subs = app.split_subnet("192.168.1.0/24", 26)
+        self.assertEqual(len(subs), 4)
+        self.assertEqual(subs[0]["network"], "192.168.1.0/26")
+        self.assertEqual(subs[0]["netmask"], "255.255.255.192")
+        self.assertEqual(subs[0]["broadcast"], "192.168.1.63")
+        self.assertEqual(subs[0]["usable_hosts"], 62)
+        self.assertEqual(subs[0]["host_range"], "192.168.1.1 - 192.168.1.62")
+        self.assertEqual(subs[3]["network"], "192.168.1.192/26")
+
+    def test_split_ipv6(self):
+        subs = app.split_subnet("2001:db8::/64", "/66")
+        self.assertEqual(len(subs), 4)
+        self.assertEqual(subs[0]["network"], "2001:db8::/66")
+        self.assertEqual(subs[0]["broadcast"], "-")
+
+    def test_split_invalid_prefix(self):
+        with self.assertRaises(ValueError):
+            app.split_subnet("192.168.1.0/24", 24)
+        with self.assertRaises(ValueError):
+            app.split_subnet("192.168.1.0/24", 33)
+        with self.assertRaises(ValueError):
+            app.split_subnet("192.168.1.0/24", "abc")
+
+    def test_split_exceeds_limit(self):
+        with self.assertRaises(ValueError):
+            app.split_subnet("10.0.0.0/8", 24)
+
+    @mock.patch("builtins.print")
+    def test_subnet_splitter_flow(self, _print):
+        history = []
+        record = app.subnet_splitter(history, "192.168.10.0/24", "26")
+        self.assertEqual(record["type"], "subnet_split")
+        self.assertEqual(len(record["subnets"]), 4)
+        self.assertEqual(len(history), 1)
+
+
+class PingTests(unittest.TestCase):
+    def setUp(self):
+        app.SETTINGS["color"] = False
+
+    @mock.patch("ip_info_app.subprocess.run")
+    def test_ping_reachable_parses_latency(self, run):
+        run.return_value = mock.Mock(
+            returncode=0,
+            stdout="Reply from 8.8.8.8: bytes=32 time=12ms TTL=117\n"
+                   "Reply from 8.8.8.8: bytes=32 time=14ms TTL=117\n",
+            stderr="",
+        )
+        res = app.ping_host("8.8.8.8", count=2, timeout=2)
+        self.assertTrue(res["reachable"])
+        self.assertEqual(res["avg_ms"], 13.0)
+        self.assertIsNone(res["error"])
+
+    @mock.patch("ip_info_app.subprocess.run")
+    def test_ping_unreachable(self, run):
+        run.return_value = mock.Mock(returncode=1, stdout="Request timed out.", stderr="")
+        res = app.ping_host("192.0.2.1")
+        self.assertFalse(res["reachable"])
+        self.assertIsNone(res["avg_ms"])
+        self.assertIsNotNone(res["error"])
+
+    @mock.patch("ip_info_app.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="ping", timeout=8))
+    def test_ping_timeout(self, _run):
+        res = app.ping_host("8.8.8.8")
+        self.assertFalse(res["reachable"])
+        self.assertIn("timed out", res["error"].lower())
+
+    @mock.patch("ip_info_app.subprocess.run", side_effect=FileNotFoundError)
+    def test_ping_missing_binary(self, _run):
+        res = app.ping_host("8.8.8.8")
+        self.assertFalse(res["reachable"])
+        self.assertIn("not available", res["error"].lower())
+
+    def test_ping_rejects_bad_target(self):
+        self.assertFalse(app.ping_host("")["reachable"])
+        self.assertFalse(app.ping_host("-c 1 8.8.8.8")["reachable"])
+        self.assertFalse(app.ping_host("8.8.8.8; ls")["reachable"])
+
+    @mock.patch("builtins.print")
+    @mock.patch("ip_info_app.ping_host", return_value={"target": "8.8.8.8", "reachable": True, "avg_ms": 10.5, "error": None})
+    def test_ping_tool_flow(self, _ping, _print):
+        history = []
+        record = app.ping_tool(history, "8.8.8.8")
+        self.assertEqual(record["type"], "ping")
+        self.assertTrue(record["result"]["reachable"])
+        self.assertEqual(len(history), 1)
+
+
+class ReverseDnsTests(unittest.TestCase):
+    def setUp(self):
+        app.SETTINGS["color"] = False
+
+    @mock.patch("ip_info_app.socket.gethostbyaddr", return_value=("dns.google", ["google-public-dns-a.google.com"], ["8.8.8.8"]))
+    def test_reverse_dns_found(self, _gethost):
+        res = app.reverse_dns("8.8.8.8")
+        self.assertEqual(res["hostname"], "dns.google")
+        self.assertEqual(res["ptr_record"], "8.8.8.8.in-addr.arpa")
+        self.assertIsNone(res["error"])
+
+    @mock.patch("ip_info_app.socket.gethostbyaddr", side_effect=socket.herror("Unknown host"))
+    def test_reverse_dns_not_found(self, _gethost):
+        res = app.reverse_dns("192.0.2.1")
+        self.assertIsNone(res["hostname"])
+        self.assertIn("No PTR record", res["error"])
+
+    def test_reverse_dns_invalid_ip(self):
+        with self.assertRaises(ValueError):
+            app.reverse_dns("not-an-ip")
+
+    @mock.patch("builtins.print")
+    @mock.patch("ip_info_app.socket.gethostbyaddr", return_value=("dns.google", [], ["8.8.8.8"]))
+    def test_reverse_dns_flow(self, _gethost, _print):
+        history = []
+        record = app.reverse_dns_lookup(history, "8.8.8.8")
+        self.assertEqual(record["type"], "reverse_dns")
+        self.assertEqual(record["result"]["hostname"], "dns.google")
+        self.assertEqual(len(history), 1)
 
 
 if __name__ == "__main__":

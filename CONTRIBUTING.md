@@ -26,4 +26,5 @@ git push -u origin feature/<your-feature>
 - Pull `main` before starting new work: `git checkout main && git pull`.
 - Every new function gets a docstring, and a unit test where possible.
 - Run `python3 -m unittest` before opening a PR. All tests must pass.
+- **Automated CI Gate (GitHub Actions):** Every push and pull request targeting `main` automatically triggers `.github/workflows/ci.yml`, which checks Python syntax and runs the full unit test suite across Python 3.10–3.12. Pull requests cannot be merged into `main` until all CI status checks pass.
 - Track tasks in GitHub Issues / Projects (To do → In progress → Review → Done).
