@@ -32,14 +32,21 @@ Example response from ipapi.co (shortened):
 7. **Coloured, table-formatted output**, which can be switched off.
 8. **History** of the session and **export** of the last result to a JSON file.
 9. **Friendly errors** for no internet, timeouts, no IPv6 and invalid input. The app never crashes with a traceback.
+10. **Subnet splitter (offline)** *(Activity 4, B-03)*: split any IPv4 or IPv6 CIDR network into smaller subnets (e.g., `/24` into four `/26`s) with masks, broadcast addresses, usable host counts, and host ranges.
+11. **Ping / reachability test** *(Activity 4, B-01)*: cross-platform ICMP ping check with average latency parsing.
+12. **Reverse DNS (PTR) & WHOIS (RDAP) lookup** *(Activity 4, B-02)*: resolve an IP address back to its hostname, PTR record, and public RDAP network ownership details.
+13. **Automated CI/CD Pipeline** *(Activity 4, B-12)*: GitHub Actions workflow (`.github/workflows/ci.yml`) automatically runs `ruff` linting, syntax checks, and all 36 unit tests on Python 3.10, 3.11, and 3.12 for every push and pull request to `main`, and packages a release `.zip` artifact on `main` only after all tests pass.
 
 ## Project structure
 
 ```
 ip-address-app/
+├── .github/
+│   └── workflows/
+│       └── ci.yml        # GitHub Actions CI/CD (lint, test, package)
 ├── ip_info_app.py        # the application
-├── test_ip_info_app.py   # unit tests (offline, mocked APIs)
-├── BACKLOG.md            # future enhancements (for Project Activity 4)
+├── test_ip_info_app.py   # 36 unit tests (offline, mocked APIs)
+├── BACKLOG.md            # future enhancements & Activity 4 status
 ├── CONTRIBUTING.md       # our GitHub branch / pull request workflow
 ├── requirements.txt
 └── .gitignore
@@ -64,6 +71,9 @@ python3 ip_info_app.py
   [4] Local network info
   [5] History
   [6] Export last result to JSON
+  [7] Split a network into subnets (offline)
+  [8] Ping / reachability test
+  [9] Reverse DNS (PTR) & WHOIS lookup
   [c] Colours on/off
   [q] Quit
 Choose: 3
