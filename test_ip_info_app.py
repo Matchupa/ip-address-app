@@ -7,7 +7,6 @@ tests run offline and do not use up the free API limits.
 Run:  python3 -m unittest -v
 """
 import json
-import os
 import socket
 import subprocess
 import tempfile
@@ -246,6 +245,33 @@ class PingTests(unittest.TestCase):
         self.assertFalse(app.ping_host("-c 1 8.8.8.8")["reachable"])
         self.assertFalse(app.ping_host("8.8.8.8; ls")["reachable"])
 
+    @mock.patch("ip_info_app.platform.system", return_value="Windows")
+    @mock.patch("ip_info_app.subprocess.run")
+    def test_ping_windows_flags_and_sub_ms(self, run, _sys):
+        run.return_value = mock.Mock(
+            returncode=0,
+            stdout="Reply from 127.0.0.1: bytes=32 time<1ms TTL=128\n",
+            stderr="",
+        )
+        res = app.ping_host("127.0.0.1", count=2, timeout=3)
+        self.assertTrue(res["reachable"])
+        self.assertEqual(res["avg_ms"], 1.0)
+        self.assertEqual(run.call_args[0][0], ["ping", "-n", "2", "-w", "3000", "127.0.0.1"])
+
+    @mock.patch("ip_info_app.platform.system", return_value="Linux")
+    @mock.patch("ip_info_app.subprocess.run")
+    def test_ping_linux_flags_and_decimal_ms(self, run, _sys):
+        run.return_value = mock.Mock(
+            returncode=0,
+            stdout="64 bytes from 8.8.8.8: icmp_seq=1 ttl=117 time=11.4 ms\n"
+                   "64 bytes from 8.8.8.8: icmp_seq=2 ttl=117 time=12.6 ms\n",
+            stderr="",
+        )
+        res = app.ping_host("8.8.8.8", count=2, timeout=2)
+        self.assertTrue(res["reachable"])
+        self.assertEqual(res["avg_ms"], 12.0)
+        self.assertEqual(run.call_args[0][0], ["ping", "-c", "2", "-W", "2", "8.8.8.8"])
+
     @mock.patch("builtins.print")
     @mock.patch("ip_info_app.ping_host", return_value={"target": "8.8.8.8", "reachable": True, "avg_ms": 10.5, "error": None})
     def test_ping_tool_flow(self, _ping, _print):
@@ -254,6 +280,17 @@ class PingTests(unittest.TestCase):
         self.assertEqual(record["type"], "ping")
         self.assertTrue(record["result"]["reachable"])
         self.assertEqual(len(history), 1)
+
+
+RDAP_OK = {
+    "name": "GOGL",
+    "handle": "NET-8-8-8-0-2",
+    "country": "US",
+    "startAddress": "8.8.8.0",
+    "endAddress": "8.8.8.255",
+    "status": ["active"],
+    "cidr0_cidrs": [{"v4prefix": "8.8.8.0", "length": 24}],
+}
 
 
 class ReverseDnsTests(unittest.TestCase):
@@ -277,13 +314,30 @@ class ReverseDnsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.reverse_dns("not-an-ip")
 
+    @mock.patch("ip_info_app.requests.get")
+    def test_whois_rdap_public(self, get):
+        get.return_value = fake_reply(200, RDAP_OK)
+        res = app.whois_rdap("8.8.8.8")
+        self.assertIsNone(res["error"])
+        self.assertEqual(res["network_name"], "GOGL")
+        self.assertEqual(res["cidr"], "8.8.8.0/24")
+
+    def test_whois_rdap_private_skips_api(self):
+        with mock.patch("ip_info_app.requests.get") as get:
+            res = app.whois_rdap("192.168.1.1")
+            get.assert_not_called()
+        self.assertIsNotNone(res["error"])
+
     @mock.patch("builtins.print")
+    @mock.patch("ip_info_app.requests.get")
     @mock.patch("ip_info_app.socket.gethostbyaddr", return_value=("dns.google", [], ["8.8.8.8"]))
-    def test_reverse_dns_flow(self, _gethost, _print):
+    def test_reverse_dns_flow(self, _gethost, get, _print):
+        get.return_value = fake_reply(200, RDAP_OK)
         history = []
         record = app.reverse_dns_lookup(history, "8.8.8.8")
         self.assertEqual(record["type"], "reverse_dns")
         self.assertEqual(record["result"]["hostname"], "dns.google")
+        self.assertEqual(record["whois"]["network_name"], "GOGL")
         self.assertEqual(len(history), 1)
 
 

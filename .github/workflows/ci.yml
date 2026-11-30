@@ -1,4 +1,4 @@
-name: CI - Automated Testing
+name: CI/CD - Automated Testing & Packaging
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   test:
-    name: Test on Python ${{ matrix.python-version }}
+    name: Lint & Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -24,13 +24,38 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
+      - name: Install dependencies & linter
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt ruff
+
+      - name: Lint code with Ruff
+        run: ruff check --select E,F,W --ignore E501 ip_info_app.py test_ip_info_app.py
 
       - name: Syntax check
         run: python -m py_compile ip_info_app.py test_ip_info_app.py
 
       - name: Run automated unit tests
         run: python -m unittest discover -v
+
+  package:
+    name: Package Release Artifact (CD)
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build release bundle
+        run: |
+          mkdir -p dist
+          zip -r dist/ip-address-app-release.zip \
+            ip_info_app.py requirements.txt README.md BACKLOG.md CONTRIBUTING.md
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ip-address-app-release
+          path: dist/ip-address-app-release.zip

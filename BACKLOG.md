@@ -5,7 +5,7 @@ Priority: **H** = high, **M** = medium, **L** = low. Size uses story points (1 =
 | ID | User story | Priority | Size | Status |
 |----|-----------|:--------:|:----:|:------:|
 | B-01 | As a technician, I want a **ping / reachability test** for the looked-up IP so I can check that the host is up. | H | 2 | Done (Activity 4) |
-| B-02 | As a technician, I want **reverse DNS (PTR)** results for an IP so I know its hostname/owner. | H | 3 | Done (Activity 4) |
+| B-02 | As a technician, I want **reverse DNS (PTR)** and **WHOIS (RDAP)** results for an IP so I know who owns it. | H | 3 | Done (Activity 4) |
 | B-03 | As a technician, I want to **split a network into subnets** (e.g. a /24 into four /26) in the analyzer. | H | 3 | Done (Activity 4) |
 | B-04 | As a technician, I want to **look up a list of IPs from a file** (CSV in, CSV out) to save time. | M | 3 | Backlog |
 | B-05 | As a technician, I want a **VPN / proxy / Tor detection** flag so I can spot hidden connections. | M | 2 | Backlog |

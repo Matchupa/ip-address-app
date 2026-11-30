@@ -15,6 +15,7 @@ IPV6_URL = "https://api6.ipify.org?format=json"
 IPAPI_URL = "https://ipapi.co/{}/json/"
 IPAPI_BACKUP_URL = ("http://ip-api.com/json/{}?fields=status,message,country,"
                     "countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query")
+RDAP_URL = "https://rdap.org/ip/{}"
 TIMEOUT = 6
 QUIT_WORDS = ("q", "quit", "b", "back")
 
@@ -284,6 +285,36 @@ def reverse_dns(ip_text):
     except (socket.herror, socket.gaierror, OSError):
         result["error"] = "No PTR record found for {}.".format(ip)
     return result
+
+
+def whois_rdap(ip_text):
+    """Query public RDAP (WHOIS replacement) for IP ownership metadata."""
+    ip = ipaddress.ip_address(ip_text.strip())
+    if ip_type(ip) != "Public":
+        return {"ip": str(ip), "error": "Private or special-use IPs have no public WHOIS record."}
+
+    status, data = get_json(RDAP_URL.format(ip))
+    if status != 200 or data.get("error"):
+        reason = data.get("error") or data.get("title") or "HTTP {}".format(status)
+        return {"ip": str(ip), "error": "RDAP/WHOIS unavailable ({}).".format(reason)}
+
+    cidrs = [
+        "{}/{}".format(c.get("v4prefix") or c.get("v6prefix"), c.get("length"))
+        for c in (data.get("cidr0_cidrs") or [])
+        if (c.get("v4prefix") or c.get("v6prefix")) and c.get("length") is not None
+    ]
+    return {
+        "ip": str(ip),
+        "network_name": data.get("name") or "-",
+        "handle": data.get("handle") or "-",
+        "cidr": ", ".join(cidrs) or "-",
+        "country": data.get("country") or "-",
+        "ip_range": "{} - {}".format(
+            data.get("startAddress") or "-", data.get("endAddress") or "-"
+        ),
+        "status": ", ".join(data.get("status") or []) or "-",
+        "error": None,
+    }
 
 
 def ping_host(target, count=2, timeout=2):
@@ -589,35 +620,48 @@ def ping_tool(history, target=None):
 
 
 def reverse_dns_lookup(history, ip_text=None):
-    """Interactive menu action for reverse DNS (PTR) lookup (B-02)."""
+    """Interactive menu action for reverse DNS (PTR) and RDAP/WHOIS lookup (B-02)."""
     if ip_text is None:
-        ip_text = input(paint("IP address for reverse DNS lookup (b = back): ", C.YELLOW)).strip()
+        ip_text = input(paint("IP address for reverse DNS / WHOIS lookup (b = back): ", C.YELLOW)).strip()
     if not ip_text or ip_text.lower() in QUIT_WORDS:
         return None
 
     try:
-        result = reverse_dns(ip_text)
+        ptr = reverse_dns(ip_text)
+        whois = whois_rdap(ip_text)
     except ValueError as exc:
         error("Invalid IP address: {}".format(exc))
         return None
 
-    header("Reverse DNS (PTR): " + result["ip"])
+    header("Reverse DNS (PTR) & WHOIS: " + ptr["ip"])
     rows = [
-        ("IP address", result["ip"]),
-        ("PTR record", result["ptr_record"]),
-        ("Hostname", result["hostname"] or "not found"),
+        ("IP address", ptr["ip"]),
+        ("PTR record", ptr["ptr_record"]),
+        ("Hostname", ptr["hostname"] or "not found"),
     ]
-    if result["aliases"]:
-        rows.append(("Aliases", ", ".join(result["aliases"])))
-    if result["error"]:
-        rows.append(("Note", result["error"]))
+    if ptr["aliases"]:
+        rows.append(("Aliases", ", ".join(ptr["aliases"])))
+    if ptr["error"]:
+        rows.append(("PTR note", ptr["error"]))
+    if whois.get("error"):
+        rows.append(("WHOIS / RDAP", whois["error"]))
+    else:
+        rows.extend([
+            ("Network name", whois["network_name"]),
+            ("WHOIS handle", whois["handle"]),
+            ("CIDR block", whois["cidr"]),
+            ("IP range", whois["ip_range"]),
+            ("Country", whois["country"]),
+            ("Status", whois["status"]),
+        ])
     print_table(rows)
     line()
     record = {
         "type": "reverse_dns",
-        "query": result["ip"],
+        "query": ptr["ip"],
         "time": datetime.now().isoformat(timespec="seconds"),
-        "result": result,
+        "result": ptr,
+        "whois": whois,
     }
     history.append(record)
     return record
@@ -647,7 +691,7 @@ def main():
         print("  [6] Export last result to JSON")
         print("  [7] Split a network into subnets (offline)")
         print("  [8] Ping / reachability test")
-        print("  [9] Reverse DNS (PTR) lookup")
+        print("  [9] Reverse DNS (PTR) & WHOIS lookup")
         print("  [c] Colours on/off")
         print("  [q] Quit")
         choice = input(paint("Choose: ", C.YELLOW)).strip().lower()
